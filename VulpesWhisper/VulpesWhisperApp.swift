@@ -3,11 +3,10 @@ import SwiftUI
 
 @main
 struct VulpesWhisperApp: App {
-    @State private var settings = AppSettings()
-    @State private var modelManager = WhisperModelManager()
-    @State private var pipeline = WhisperPipelineActor()
-    @State private var liveService: LiveTranscriptionService?
-    @State private var fileService: FileTranscriptionService?
+    @State private var settings: AppSettings
+    @State private var modelManager: WhisperModelManager
+    @State private var liveService: LiveTranscriptionService
+    @State private var fileService: FileTranscriptionService
     @State private var pendingImportURL: URL?
 
     private let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -25,6 +24,14 @@ struct VulpesWhisperApp: App {
         }
     }()
 
+    init() {
+        let pipeline = WhisperPipelineActor()
+        _settings = State(initialValue: AppSettings())
+        _modelManager = State(initialValue: WhisperModelManager())
+        _liveService = State(initialValue: LiveTranscriptionService(pipeline: pipeline))
+        _fileService = State(initialValue: FileTranscriptionService(pipeline: pipeline))
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -34,8 +41,8 @@ struct VulpesWhisperApp: App {
                     ContentView(
                         settings: settings,
                         modelManager: modelManager,
-                        liveService: resolvedLiveService,
-                        fileService: resolvedFileService,
+                        liveService: liveService,
+                        fileService: fileService,
                         pendingImportURL: $pendingImportURL
                     )
                     .onOpenURL { url in
@@ -48,23 +55,5 @@ struct VulpesWhisperApp: App {
             .preferredColorScheme(.dark)
         }
         .modelContainer(sharedModelContainer)
-    }
-
-    private var resolvedLiveService: LiveTranscriptionService {
-        if let liveService { return liveService }
-        let service = LiveTranscriptionService(pipeline: pipeline)
-        DispatchQueue.main.async {
-            self.liveService = service
-        }
-        return service
-    }
-
-    private var resolvedFileService: FileTranscriptionService {
-        if let fileService { return fileService }
-        let service = FileTranscriptionService(pipeline: pipeline)
-        DispatchQueue.main.async {
-            self.fileService = service
-        }
-        return service
     }
 }

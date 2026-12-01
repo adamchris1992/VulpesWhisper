@@ -512,7 +512,11 @@ struct TranscribeView: View {
                     .fill(VulpesTheme.accent)
                     .frame(width: 68, height: 68)
 
-                if liveService.isRecording {
+                if liveService.isStartingRecording {
+                    ProgressView()
+                        .tint(.black)
+                        .scaleEffect(1.1)
+                } else if liveService.isRecording {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(.black)
                         .frame(width: 24, height: 24)
@@ -524,7 +528,7 @@ struct TranscribeView: View {
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.72), value: liveService.isRecording)
         }
-        .disabled(fileService.isTranscribing)
+        .disabled(fileService.isTranscribing || liveService.isStartingRecording)
     }
 
     private func runFileImport(url: URL, sourceType: TranscriptSourceType) async {

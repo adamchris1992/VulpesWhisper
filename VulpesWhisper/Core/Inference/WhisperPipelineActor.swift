@@ -84,7 +84,7 @@ actor WhisperPipelineActor {
             modelFolder: localFolderURL.path,
             verbose: false,
             logLevel: .error,
-            prewarm: true,
+            prewarm: false,
             load: true,
             download: true
         )

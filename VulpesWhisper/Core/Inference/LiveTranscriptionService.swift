@@ -15,6 +15,7 @@ final class LiveTranscriptionService {
     }
 
     private(set) var readiness: ReadinessState = .idle
+    private(set) var isStartingRecording = false
     private(set) var isRecording = false
     private(set) var confirmedText = ""
     private(set) var hypothesisText = ""
@@ -26,6 +27,7 @@ final class LiveTranscriptionService {
 
     private let pipeline: WhisperPipelineActor
     private let sessionManager = AudioSessionManager()
+    private var prepareTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var meterTask: Task<Void, Never>?
     private var recordingStartDate: Date?
@@ -51,20 +53,30 @@ final class LiveTranscriptionService {
         variant: String,
         modelManager: WhisperModelManager
     ) async {
+        if let existing = prepareTask {
+            await existing.value
+            return
+        }
         guard modelManager.isDownloaded(variant) else {
             readiness = .failed("Model not downloaded")
             return
         }
-        readiness = .loadingModel
-        do {
-            try await pipeline.prepareModel(
-                variant: variant,
-                localFolderURL: modelManager.localFolderURL(for: variant)
-            )
-            readiness = .ready
-        } catch {
-            readiness = .failed(error.localizedDescription)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.readiness = .loadingModel
+            do {
+                try await self.pipeline.prepareModel(
+                    variant: variant,
+                    localFolderURL: modelManager.localFolderURL(for: variant)
+                )
+                self.readiness = .ready
+            } catch {
+                self.readiness = .failed(error.localizedDescription)
+            }
         }
+        prepareTask = task
+        await task.value
+        prepareTask = nil
     }
 
     func startRecording(
@@ -72,7 +84,10 @@ final class LiveTranscriptionService {
         modelManager: WhisperModelManager,
         vocabularyRules: [VocabularyRuleSnapshot]
     ) async {
-        guard !isRecording else { return }
+        guard !isRecording, !isStartingRecording else { return }
+        isStartingRecording = true
+        defer { isStartingRecording = false }
+
         errorMessage = nil
         activeRules = vocabularyRules
 
