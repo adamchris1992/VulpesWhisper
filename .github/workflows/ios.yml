@@ -48,7 +48,7 @@ jobs:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
           if [ -z "$BUILD_CERTIFICATE_BASE64" ] || [ -z "$BUILD_PROVISION_PROFILE_BASE64" ]; then
-            echo "Signing secrets not configured; skipping .ipa archive."
+            echo "Signing secrets not configured; will build unsigned .ipa for sideloading."
             exit 0
           fi
 
@@ -118,11 +118,29 @@ jobs:
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "build/export"
 
-      - name: Upload Signed .ipa Artifact
-        if: env.PP_UUID != ''
+      - name: Archive & Package Unsigned .ipa (for Sideloading)
+        if: env.PP_UUID == ''
+        run: |
+          xcodebuild archive \
+            -project "${PROJECT_NAME}.xcodeproj" \
+            -scheme "${SCHEME_NAME}" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "build/${PROJECT_NAME}.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          mkdir -p build/export/Payload
+          cp -R "build/${PROJECT_NAME}.xcarchive/Products/Applications/${PROJECT_NAME}.app" build/export/Payload/
+          cd build/export
+          zip -r -y "${PROJECT_NAME}-unsigned.ipa" Payload
+          rm -rf Payload
+
+      - name: Upload .ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PROJECT_NAME }}-signed-ipa
+          name: ${{ env.PROJECT_NAME }}-ipa
           path: build/export/*.ipa
           if-no-files-found: error
 
