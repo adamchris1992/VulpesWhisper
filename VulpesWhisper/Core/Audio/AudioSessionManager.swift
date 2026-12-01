@@ -11,8 +11,8 @@ enum AudioSessionEvent: Sendable {
 /// Manages `AVAudioSession` configuration and system interruption/route-change notifications.
 @MainActor
 final class AudioSessionManager {
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var interruptionObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var routeChangeObserver: NSObjectProtocol?
     private var onEvent: (@MainActor @Sendable (AudioSessionEvent) -> Void)?
 
     deinit {

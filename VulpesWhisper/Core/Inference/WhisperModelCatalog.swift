@@ -142,8 +142,8 @@ final class WhisperModelManager {
         do {
             let folderURL = try await WhisperKit.download(
                 variant: spec.id,
-                from: spec.repo,
                 downloadBase: Self.modelsBaseURL,
+                from: spec.repo,
                 progressCallback: { [weak self] progress in
                     let fraction = progress.fractionCompleted
                     Task { @MainActor [weak self] in

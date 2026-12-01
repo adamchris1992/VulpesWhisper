@@ -1,5 +1,5 @@
 import Foundation
-import WhisperKit
+@preconcurrency import WhisperKit
 
 /// Sendable snapshot of live streaming transcription state emitted to the UI.
 struct StreamStateSnapshot: Sendable {
@@ -37,9 +37,16 @@ enum WhisperPipelineError: LocalizedError, Sendable {
     }
 }
 
+private final class WhisperKitBox: @unchecked Sendable {
+    let instance: WhisperKit
+    init(_ instance: WhisperKit) {
+        self.instance = instance
+    }
+}
+
 /// Actor isolating all WhisperKit pipeline state, model loading, streaming, and incremental file inference.
 actor WhisperPipelineActor {
-    private var whisperKit: WhisperKit?
+    private var whisperKitBox: WhisperKitBox?
     private var loadedVariant: String?
     private var streamTranscriber: AudioStreamTranscriber?
 
@@ -49,19 +56,28 @@ actor WhisperPipelineActor {
 
     /// Ensures the requested local model is loaded and ready for inference.
     func prepareModel(variant: String, localFolderURL: URL?) async throws {
-        if loadedVariant == variant, whisperKit != nil {
+        if loadedVariant == variant, whisperKitBox != nil {
             return
         }
 
         // Release previous pipeline before loading a new model to stay within iOS memory budgets.
-        whisperKit = nil
+        whisperKitBox = nil
         loadedVariant = nil
 
         guard let localFolderURL else {
             throw WhisperPipelineError.modelNotDownloaded(variant)
         }
 
-        let config = WhisperKitConfig(
+        let box = try await Self.createPipelineBox(variant: variant, localFolderURL: localFolderURL)
+        self.whisperKitBox = box
+        self.loadedVariant = variant
+    }
+
+    private nonisolated static func createPipelineBox(
+        variant: String,
+        localFolderURL: URL
+    ) async throws -> WhisperKitBox {
+        let config = await WhisperKitConfig(
             model: variant,
             downloadBase: WhisperModelManager.modelsBaseURL,
             modelRepo: WhisperModelSpec.defaultRepo,
@@ -72,14 +88,12 @@ actor WhisperPipelineActor {
             load: true,
             download: false
         )
-
         let pipe = try await WhisperKit(config)
-        self.whisperKit = pipe
-        self.loadedVariant = variant
+        return WhisperKitBox(pipe)
     }
 
     func unloadModel() {
-        whisperKit = nil
+        whisperKitBox = nil
         loadedVariant = nil
     }
 
@@ -92,7 +106,7 @@ actor WhisperPipelineActor {
         guard streamTranscriber == nil else {
             throw WhisperPipelineError.alreadyStreaming
         }
-        guard let pipe = whisperKit else {
+        guard let pipe = whisperKitBox?.instance else {
             throw WhisperPipelineError.modelNotDownloaded(loadedVariant ?? "unknown")
         }
         guard let tokenizer = pipe.tokenizer else {
@@ -107,7 +121,6 @@ actor WhisperPipelineActor {
             temperatureFallbackCount: 3,
             sampleLength: 224,
             usePrefillPrompt: true,
-            usePrefillCache: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: true,
@@ -149,7 +162,7 @@ actor WhisperPipelineActor {
 
     /// Reads the latest relative audio energy values (0.0...1.0) from `AudioProcessor` for UI metering.
     func latestAudioEnergyLevels(count: Int = 24) -> [Float] {
-        guard let pipe = whisperKit else { return Array(repeating: 0, count: count) }
+        guard let pipe = whisperKitBox?.instance else { return Array(repeating: 0, count: count) }
         let energies = pipe.audioProcessor.relativeEnergy
         if energies.isEmpty {
             return Array(repeating: 0, count: count)
@@ -167,7 +180,7 @@ actor WhisperPipelineActor {
         languageCode: String,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> FileTranscriptionOutput {
-        guard let pipe = whisperKit else {
+        guard let pipe = whisperKitBox?.instance else {
             throw WhisperPipelineError.modelNotDownloaded(loadedVariant ?? "unknown")
         }
 
@@ -178,7 +191,6 @@ actor WhisperPipelineActor {
             temperature: 0.0,
             temperatureFallbackCount: 3,
             usePrefillPrompt: true,
-            usePrefillCache: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: true,
@@ -189,10 +201,10 @@ actor WhisperPipelineActor {
             audioLoadingMode: .incremental
         )
 
-        let results = try await pipe.transcribe(
+        let results: [TranscriptionResult] = try await pipe.transcribe(
             audioPath: audioPath,
-            decodeOptions: decodeOptions,
             audioInputOptions: audioInputOptions,
+            decodeOptions: decodeOptions,
             callback: { progress in
                 onProgress(Double(progress.timings.pipelineStart > 0 ? 0.5 : 0.1))
                 return true
@@ -201,14 +213,14 @@ actor WhisperPipelineActor {
 
         let mappedSegments = results.flatMap { Self.mapSegments($0.segments) }
         let fullText = mappedSegments
-            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { $0.text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
 
         let fallbackText = results
-            .map(\.text)
+            .map { (result: TranscriptionResult) -> String in result.text }
             .joined(separator: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
 
         let finalText = fullText.isEmpty ? fallbackText : fullText
         let detectedLanguage = results.first?.language ?? (languageCode == "auto" ? "en" : languageCode)
