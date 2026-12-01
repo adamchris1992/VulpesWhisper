@@ -113,20 +113,23 @@ actor WhisperPipelineActor {
             throw WhisperPipelineError.tokenizerUnavailable
         }
 
+        let explicitLanguage = languageCode == "auto" ? nil : languageCode
         var decodingOptions = DecodingOptions(
             verbose: false,
             task: .transcribe,
-            language: languageCode == "auto" ? nil : languageCode,
+            language: explicitLanguage,
             temperature: 0.0,
-            temperatureFallbackCount: 1,
-            sampleLength: 224,
-            usePrefillPrompt: true,
+            temperatureFallbackCount: 0,
+            sampleLength: 128,
+            usePrefillPrompt: explicitLanguage != nil,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: false,
-            suppressBlank: true
+            suppressBlank: true,
+            concurrentWorkerCount: 1
         )
-        decodingOptions.noSpeechThreshold = 0.65
+        decodingOptions.noSpeechThreshold = 0.6
+        decodingOptions.logProbThreshold = -1.0
         decodingOptions.compressionRatioThreshold = 2.4
 
         let transcriber = AudioStreamTranscriber(
@@ -137,7 +140,7 @@ actor WhisperPipelineActor {
             tokenizer: tokenizer,
             audioProcessor: pipe.audioProcessor,
             decodingOptions: decodingOptions,
-            requiredSegmentsForConfirmation: 1,
+            requiredSegmentsForConfirmation: 2,
             silenceThreshold: silenceThreshold,
             useVAD: true
         ) { _, newState in

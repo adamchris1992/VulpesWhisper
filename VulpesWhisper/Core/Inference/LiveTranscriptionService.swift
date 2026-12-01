@@ -133,7 +133,7 @@ final class LiveTranscriptionService {
         startMeteringLoop(silenceThreshold: settings.vadEnergyThreshold)
 
         let languageCode = settings.selectedLanguage
-        let silenceThreshold: Float = 0.08
+        let silenceThreshold: Float = 0.22
         let pipelineRef = pipeline
 
         streamTask = Task { @MainActor [weak self] in
@@ -213,8 +213,11 @@ final class LiveTranscriptionService {
     }
 
     private func applyStreamSnapshot(_ snapshot: StreamStateSnapshot) {
-        let processedConfirmed = VocabularyProcessor.apply(to: snapshot.confirmedSegments, rules: activeRules)
-        let processedUnconfirmed = VocabularyProcessor.apply(to: snapshot.unconfirmedSegments, rules: activeRules)
+        guard isRecording else { return }
+        let filteredConfirmed = Self.filterHallucinations(snapshot.confirmedSegments)
+        let filteredUnconfirmed = Self.filterHallucinations(snapshot.unconfirmedSegments)
+        let processedConfirmed = VocabularyProcessor.apply(to: filteredConfirmed, rules: activeRules)
+        let processedUnconfirmed = VocabularyProcessor.apply(to: filteredUnconfirmed, rules: activeRules)
 
         confirmedSegments = processedConfirmed
         unconfirmedSegments = processedUnconfirmed
@@ -264,6 +267,23 @@ final class LiveTranscriptionService {
                     try? self.sessionManager.configureForLiveRecording()
                 }
             }
+        }
+    }
+
+    private static func filterHallucinations(_ segments: [TranscriptSegment]) -> [TranscriptSegment] {
+        let knownHallucinations: Set<String> = [
+            "thank you.",
+            "thank you",
+            "thanks for watching.",
+            "thanks for watching!",
+            "you",
+            "[blank_audio]"
+        ]
+        return segments.filter { segment in
+            let normalized = segment.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return !normalized.isEmpty && !knownHallucinations.contains(normalized)
         }
     }
 
