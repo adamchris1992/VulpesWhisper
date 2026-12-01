@@ -237,7 +237,7 @@ enum ExportService {
 
     static func formatSRTTimestamp(_ seconds: TimeInterval) -> String {
         let clamped = max(0, seconds)
-        let totalMilliseconds = Int((clamped * 1000).rounded(.down))
+        let totalMilliseconds = Int((clamped * 1000).rounded())
         let hours = totalMilliseconds / 3_600_000
         let minutes = (totalMilliseconds % 3_600_000) / 60_000
         let secs = (totalMilliseconds % 60_000) / 1_000
