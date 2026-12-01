@@ -1,0 +1,23 @@
+# Xcode & Swift
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Signing & Secrets (never commit)
+*.key
+*.cer
+*.p12
+*.mobileprovision
+
+# Local Conversation History
+conversation_history.txt
+
+# macOS / Windows
+.DS_Store
+Thumbs.db
