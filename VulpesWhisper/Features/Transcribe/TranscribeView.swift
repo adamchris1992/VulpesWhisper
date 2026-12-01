@@ -60,6 +60,12 @@ struct TranscribeView: View {
                     .padding(.top, 10)
                     .padding(.horizontal, 16)
 
+                if settings.showDiagnosticHUD {
+                    diagnosticHUD
+                        .padding(.top, 8)
+                        .padding(.horizontal, 16)
+                }
+
                 transcriptStage
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
@@ -512,7 +518,7 @@ struct TranscribeView: View {
                     .fill(VulpesTheme.accent)
                     .frame(width: 68, height: 68)
 
-                if liveService.isStartingRecording {
+                if liveService.isStartingRecording || liveService.isProcessingControlFile {
                     ProgressView()
                         .tint(.black)
                         .scaleEffect(1.1)
@@ -528,7 +534,46 @@ struct TranscribeView: View {
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.72), value: liveService.isRecording)
         }
-        .disabled(fileService.isTranscribing || liveService.isStartingRecording)
+        .disabled(fileService.isTranscribing || liveService.isStartingRecording || liveService.isProcessingControlFile)
+    }
+
+    private var diagnosticHUD: some View {
+        let t = liveService.telemetry
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(settings.useFileControlMode ? "CTRL: FILE" : "MODE: STREAM")
+                    .font(.caption2.monospaced().weight(.bold))
+                    .foregroundStyle(VulpesTheme.accent)
+                Spacer()
+                Text(String(format: "Load: %.1fs • Cfg: %.1fs", t.modelLoadSeconds, t.configInitSeconds))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(VulpesTheme.textSecondary)
+            }
+            HStack {
+                Text(String(format: "%.0f Hz • %dch • %@", t.sessionSampleRate, t.sessionInputChannels, t.sessionRouteSummary))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(VulpesTheme.textMuted)
+                    .lineLimit(1)
+                Spacer()
+                Text(String(format: "RMS %.4f • %d", t.rmsLevel, t.sampleCount))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(VulpesTheme.textMuted)
+            }
+            if let wavURL = t.lastWAVPath {
+                HStack {
+                    ShareLink(item: wavURL) {
+                        Label("Share Captured WAV", systemImage: "waveform.path.ecg")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(VulpesTheme.accentHighlight)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .vulpesCard(cornerRadius: 12)
     }
 
     private func runFileImport(url: URL, sourceType: TranscriptSourceType) async {

@@ -183,6 +183,14 @@ struct SettingsView: View {
             Toggle("Retain Audio for History", isOn: $settings.retainAudioForHistory)
                 .tint(VulpesTheme.accent)
                 .listRowBackground(VulpesTheme.card)
+
+            Toggle("Show Diagnostics HUD", isOn: $settings.showDiagnosticHUD)
+                .tint(VulpesTheme.accent)
+                .listRowBackground(VulpesTheme.card)
+
+            Toggle("Control Mode (Record → File)", isOn: $settings.useFileControlMode)
+                .tint(VulpesTheme.accent)
+                .listRowBackground(VulpesTheme.card)
         }
     }
 

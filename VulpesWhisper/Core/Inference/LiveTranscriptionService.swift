@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import UIKit
 
-/// Coordinates live microphone streaming, energy metering, VAD gating, and confirmed/hypothesis UI state.
+/// Coordinates live microphone streaming (or non-streaming control recording), telemetry, and UI state.
 @MainActor
 @Observable
 final class LiveTranscriptionService {
@@ -17,6 +17,7 @@ final class LiveTranscriptionService {
     private(set) var readiness: ReadinessState = .idle
     private(set) var isStartingRecording = false
     private(set) var isRecording = false
+    private(set) var isProcessingControlFile = false
     private(set) var confirmedText = ""
     private(set) var hypothesisText = ""
     private(set) var confirmedSegments: [TranscriptSegment] = []
@@ -24,6 +25,7 @@ final class LiveTranscriptionService {
     private(set) var audioLevels: [Float] = Array(repeating: 0.05, count: 28)
     private(set) var elapsedTime: TimeInterval = 0
     private(set) var errorMessage: String?
+    private(set) var telemetry = DiagnosticTelemetry()
 
     private let pipeline: WhisperPipelineActor
     private let sessionManager = AudioSessionManager()
@@ -32,13 +34,14 @@ final class LiveTranscriptionService {
     private var meterTask: Task<Void, Never>?
     private var recordingStartDate: Date?
     private var activeRules: [VocabularyRuleSnapshot] = []
+    private var controlRecorder: AVAudioRecorder?
+    private var controlRecordingURL: URL?
 
     var fullText: String {
-        let combined = [confirmedText, hypothesisText]
+        [confirmedText, hypothesisText]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        return combined
     }
 
     var allSegments: [TranscriptSegment] {
@@ -65,10 +68,12 @@ final class LiveTranscriptionService {
             guard let self else { return }
             self.readiness = .loadingModel
             do {
-                try await self.pipeline.prepareModel(
+                let timings = try await self.pipeline.prepareModel(
                     variant: variant,
                     localFolderURL: modelManager.localFolderURL(for: variant)
                 )
+                self.telemetry.configInitSeconds = timings.configInitSeconds
+                self.telemetry.modelLoadSeconds = timings.modelLoadSeconds
                 self.readiness = .ready
             } catch {
                 self.readiness = .failed(error.localizedDescription)
@@ -84,7 +89,7 @@ final class LiveTranscriptionService {
         modelManager: WhisperModelManager,
         vocabularyRules: [VocabularyRuleSnapshot]
     ) async {
-        guard !isRecording, !isStartingRecording else { return }
+        guard !isRecording, !isStartingRecording, !isProcessingControlFile else { return }
         isStartingRecording = true
         defer { isStartingRecording = false }
 
@@ -109,15 +114,6 @@ final class LiveTranscriptionService {
             return
         }
 
-        do {
-            try sessionManager.configureForLiveRecording()
-        } catch {
-            errorMessage = "Audio session error: \(error.localizedDescription)"
-            return
-        }
-
-        observeAudioSessionEvents()
-
         if settings.keepScreenAwake {
             UIApplication.shared.isIdleTimerDisabled = true
         }
@@ -128,17 +124,25 @@ final class LiveTranscriptionService {
         unconfirmedSegments = []
         elapsedTime = 0
         recordingStartDate = Date()
-        isRecording = true
 
-        startMeteringLoop(silenceThreshold: settings.vadEnergyThreshold)
+        if settings.useFileControlMode {
+            startControlFileRecording()
+            return
+        }
+
+        // Let WhisperKit's AudioProcessor manage AVAudioSession and AVAudioEngine without competing calls.
+        isRecording = true
+        startMeteringLoop(isControlMode: false)
 
         let languageCode = settings.selectedLanguage
-        let silenceThreshold: Float = 0.22
+        let silenceThreshold: Float = 0.3
         let pipelineRef = pipeline
+        let streamStart = CFAbsoluteTimeGetCurrent()
 
         streamTask = Task { @MainActor [weak self] in
             guard let service = self else { return }
             do {
+                service.telemetry.streamStartSeconds = CFAbsoluteTimeGetCurrent() - streamStart
                 try await pipelineRef.startLiveStream(
                     languageCode: languageCode,
                     silenceThreshold: silenceThreshold
@@ -162,21 +166,67 @@ final class LiveTranscriptionService {
 
         meterTask?.cancel()
         meterTask = nil
+
+        if settings.useFileControlMode, let recorder = controlRecorder, let wavURL = controlRecordingURL {
+            recorder.stop()
+            controlRecorder = nil
+            controlRecordingURL = nil
+            sessionManager.deactivate()
+            UIApplication.shared.isIdleTimerDisabled = false
+
+            telemetry.lastWAVPath = wavURL
+            let duration = recordingStartDate.map { Date().timeIntervalSince($0) } ?? elapsedTime
+            recordingStartDate = nil
+
+            isProcessingControlFile = true
+            defer { isProcessingControlFile = false }
+
+            do {
+                let output = try await pipeline.transcribeFile(
+                    audioPath: wavURL.path,
+                    languageCode: settings.selectedLanguage,
+                    onProgress: { _ in }
+                )
+                let finalSegments = VocabularyProcessor.apply(to: output.segments, rules: activeRules)
+                let finalText = VocabularyProcessor.apply(to: output.text, rules: activeRules)
+                confirmedSegments = finalSegments
+                unconfirmedSegments = []
+                confirmedText = finalText
+                hypothesisText = ""
+                audioLevels = Array(repeating: 0.05, count: 28)
+
+                guard !finalText.isEmpty else { return nil }
+                if settings.autoCopyOnStop {
+                    ExportService.copyToClipboard(finalText)
+                }
+                return TranscriptRecord(
+                    title: Self.makeTitle(from: finalText),
+                    text: finalText,
+                    segments: finalSegments,
+                    duration: duration,
+                    sourceType: .live,
+                    modelUsed: WhisperModelSpec.spec(for: settings.selectedModelVariant).shortName,
+                    language: output.detectedLanguage
+                )
+            } catch {
+                errorMessage = "Control transcription failed: \(error.localizedDescription)"
+                return nil
+            }
+        }
+
         streamTask?.cancel()
         streamTask = nil
 
-        await pipeline.stopLiveStream()
-        sessionManager.stopObserving()
-        sessionManager.deactivate()
+        if let dumpedWAV = await pipeline.stopLiveStream() {
+            telemetry.lastWAVPath = dumpedWAV
+        }
         UIApplication.shared.isIdleTimerDisabled = false
 
         let duration = recordingStartDate.map { Date().timeIntervalSince($0) } ?? elapsedTime
         recordingStartDate = nil
 
-        // Promote any remaining unconfirmed text into confirmed on stop.
         let finalSegments = VocabularyProcessor.apply(to: allSegments, rules: activeRules)
-        let finalRawText = fullText
-        let finalText = VocabularyProcessor.apply(to: finalRawText, rules: activeRules)
+        let finalText = VocabularyProcessor.apply(to: fullText, rules: activeRules)
 
         confirmedSegments = finalSegments
         unconfirmedSegments = []
@@ -190,9 +240,8 @@ final class LiveTranscriptionService {
             ExportService.copyToClipboard(finalText)
         }
 
-        let previewTitle = Self.makeTitle(from: finalText)
         return TranscriptRecord(
-            title: previewTitle,
+            title: Self.makeTitle(from: finalText),
             text: finalText,
             segments: finalSegments,
             duration: duration,
@@ -203,7 +252,7 @@ final class LiveTranscriptionService {
     }
 
     func clearTranscript() {
-        guard !isRecording else { return }
+        guard !isRecording, !isProcessingControlFile else { return }
         confirmedText = ""
         hypothesisText = ""
         confirmedSegments = []
@@ -212,12 +261,44 @@ final class LiveTranscriptionService {
         errorMessage = nil
     }
 
+    private func startControlFileRecording() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .measurement, options: [])
+            try session.setActive(true)
+
+            let wavURL = AudioDiagnostics.diagnosticAudioDirectory
+                .appendingPathComponent("control_capture.wav")
+            if FileManager.default.fileExists(atPath: wavURL.path) {
+                try FileManager.default.removeItem(at: wavURL)
+            }
+
+            let recordSettings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatLinearPCM),
+                AVSampleRateKey: 16_000.0,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false
+            ]
+
+            let recorder = try AVAudioRecorder(url: wavURL, settings: recordSettings)
+            recorder.isMeteringEnabled = true
+            recorder.record()
+            controlRecorder = recorder
+            controlRecordingURL = wavURL
+            isRecording = true
+            startMeteringLoop(isControlMode: true)
+        } catch {
+            errorMessage = "Control recorder error: \(error.localizedDescription)"
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+    }
+
     private func applyStreamSnapshot(_ snapshot: StreamStateSnapshot) {
         guard isRecording else { return }
-        let filteredConfirmed = Self.filterHallucinations(snapshot.confirmedSegments)
-        let filteredUnconfirmed = Self.filterHallucinations(snapshot.unconfirmedSegments)
-        let processedConfirmed = VocabularyProcessor.apply(to: filteredConfirmed, rules: activeRules)
-        let processedUnconfirmed = VocabularyProcessor.apply(to: filteredUnconfirmed, rules: activeRules)
+        let processedConfirmed = VocabularyProcessor.apply(to: snapshot.confirmedSegments, rules: activeRules)
+        let processedUnconfirmed = VocabularyProcessor.apply(to: snapshot.unconfirmedSegments, rules: activeRules)
 
         confirmedSegments = processedConfirmed
         unconfirmedSegments = processedUnconfirmed
@@ -233,7 +314,7 @@ final class LiveTranscriptionService {
             .joined(separator: " ")
     }
 
-    private func startMeteringLoop(silenceThreshold: Float) {
+    private func startMeteringLoop(isControlMode: Bool) {
         meterTask?.cancel()
         meterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -241,49 +322,31 @@ final class LiveTranscriptionService {
                 if let start = self.recordingStartDate {
                     self.elapsedTime = Date().timeIntervalSince(start)
                 }
-                let rawLevels = await self.pipeline.latestAudioEnergyLevels(count: 28)
-                // Gate near-silence to keep the visualizer calm during pauses.
-                self.audioLevels = rawLevels.map { level in
-                    level < silenceThreshold ? 0.06 : min(1.0, max(0.08, level * 1.4))
+
+                let sessionInfo = AudioDiagnostics.currentAudioSessionInfo()
+                self.telemetry.sessionSampleRate = sessionInfo.sampleRate
+                self.telemetry.sessionInputChannels = sessionInfo.channels
+                self.telemetry.sessionRouteSummary = sessionInfo.route
+
+                if isControlMode, let recorder = self.controlRecorder {
+                    recorder.updateMeters()
+                    let db = recorder.averagePower(forChannel: 0)
+                    let linear = max(0.06, min(1.0, pow(10.0, db / 20.0) * 3.0))
+                    var shifted = Array(self.audioLevels.dropFirst())
+                    shifted.append(linear)
+                    self.audioLevels = shifted
+                    self.telemetry.rmsLevel = linear
+                } else {
+                    let metrics = await self.pipeline.latestAudioMetrics(count: 28)
+                    self.telemetry.sampleCount = metrics.sampleCount
+                    self.telemetry.rmsLevel = metrics.rms
+                    self.audioLevels = metrics.levels.map { level in
+                        min(1.0, max(0.06, level * 1.3))
+                    }
                 }
+
                 try? await Task.sleep(for: .milliseconds(120))
             }
-        }
-    }
-
-    private func observeAudioSessionEvents() {
-        sessionManager.startObserving { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .interruptionBegan:
-                self.errorMessage = "Audio interrupted by system."
-            case .interruptionEnded(let shouldResume):
-                if shouldResume {
-                    try? self.sessionManager.configureForLiveRecording()
-                    self.errorMessage = nil
-                }
-            case .routeChanged:
-                if self.isRecording {
-                    try? self.sessionManager.configureForLiveRecording()
-                }
-            }
-        }
-    }
-
-    private static func filterHallucinations(_ segments: [TranscriptSegment]) -> [TranscriptSegment] {
-        let knownHallucinations: Set<String> = [
-            "thank you.",
-            "thank you",
-            "thanks for watching.",
-            "thanks for watching!",
-            "you",
-            "[blank_audio]"
-        ]
-        return segments.filter { segment in
-            let normalized = segment.text
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            return !normalized.isEmpty && !knownHallucinations.contains(normalized)
         }
     }
 

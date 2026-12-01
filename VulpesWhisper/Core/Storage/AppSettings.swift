@@ -42,6 +42,8 @@ final class AppSettings {
         static let keepScreenAwake = "vulpes.keepScreenAwake"
         static let retainAudioForHistory = "vulpes.retainAudioForHistory"
         static let vadEnergyThreshold = "vulpes.vadEnergyThreshold"
+        static let showDiagnosticHUD = "vulpes.showDiagnosticHUD"
+        static let useFileControlMode = "vulpes.useFileControlMode"
     }
 
     private let defaults: UserDefaults
@@ -70,6 +72,14 @@ final class AppSettings {
         didSet { defaults.set(vadEnergyThreshold, forKey: Keys.vadEnergyThreshold) }
     }
 
+    var showDiagnosticHUD: Bool {
+        didSet { defaults.set(showDiagnosticHUD, forKey: Keys.showDiagnosticHUD) }
+    }
+
+    var useFileControlMode: Bool {
+        didSet { defaults.set(useFileControlMode, forKey: Keys.useFileControlMode) }
+    }
+
     var currentLanguage: WhisperLanguage {
         WhisperLanguage.language(for: selectedLanguage)
     }
@@ -78,11 +88,13 @@ final class AppSettings {
         self.defaults = defaults
         self.selectedModelVariant = defaults.string(forKey: Keys.selectedModelVariant)
             ?? "openai_whisper-large-v3-v20240930_626MB"
-        self.selectedLanguage = defaults.string(forKey: Keys.selectedLanguage) ?? "auto"
+        self.selectedLanguage = defaults.string(forKey: Keys.selectedLanguage) ?? "en"
         self.autoCopyOnStop = defaults.object(forKey: Keys.autoCopyOnStop) as? Bool ?? false
         self.keepScreenAwake = defaults.object(forKey: Keys.keepScreenAwake) as? Bool ?? true
         self.retainAudioForHistory = defaults.object(forKey: Keys.retainAudioForHistory) as? Bool ?? true
         let storedThreshold = defaults.object(forKey: Keys.vadEnergyThreshold) as? Float
         self.vadEnergyThreshold = storedThreshold ?? 0.015
+        self.showDiagnosticHUD = defaults.object(forKey: Keys.showDiagnosticHUD) as? Bool ?? true
+        self.useFileControlMode = defaults.object(forKey: Keys.useFileControlMode) as? Bool ?? false
     }
 }

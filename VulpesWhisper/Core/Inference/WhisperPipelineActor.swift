@@ -17,6 +17,12 @@ struct FileTranscriptionOutput: Sendable {
     let duration: TimeInterval
 }
 
+/// Timing breakdown returned after loading a WhisperKit pipeline.
+struct ModelLoadTimings: Sendable {
+    let configInitSeconds: TimeInterval
+    let modelLoadSeconds: TimeInterval
+}
+
 enum WhisperPipelineError: LocalizedError, Sendable {
     case modelNotDownloaded(String)
     case tokenizerUnavailable
@@ -50,14 +56,17 @@ actor WhisperPipelineActor {
     private var loadedVariant: String?
     private var streamTranscriber: AudioStreamTranscriber?
 
+    private static let tokenizerFolderDefaultsKey = "vulpes.cachedTokenizerFolder"
+
     var currentLoadedVariant: String? {
         loadedVariant
     }
 
     /// Ensures the requested local model is loaded and ready for inference.
-    func prepareModel(variant: String, localFolderURL: URL?) async throws {
+    @discardableResult
+    func prepareModel(variant: String, localFolderURL: URL?) async throws -> ModelLoadTimings {
         if loadedVariant == variant, whisperKitBox != nil {
-            return
+            return ModelLoadTimings(configInitSeconds: 0, modelLoadSeconds: 0)
         }
 
         // Release previous pipeline before loading a new model to stay within iOS memory budgets.
@@ -68,28 +77,62 @@ actor WhisperPipelineActor {
             throw WhisperPipelineError.modelNotDownloaded(variant)
         }
 
-        let box = try await Self.createPipelineBox(variant: variant, localFolderURL: localFolderURL)
+        let (box, timings) = try await Self.createPipelineBox(variant: variant, localFolderURL: localFolderURL)
         self.whisperKitBox = box
         self.loadedVariant = variant
+        return timings
     }
 
     private nonisolated static func createPipelineBox(
         variant: String,
         localFolderURL: URL
-    ) async throws -> WhisperKitBox {
+    ) async throws -> (WhisperKitBox, ModelLoadTimings) {
+        let cachedTokenizerURL = Self.validCachedTokenizerURL()
+        let shouldDownload = (cachedTokenizerURL == nil)
+
+        let computeOptions = ModelComputeOptions(
+            melCompute: .cpuAndGPU,
+            audioEncoderCompute: .cpuAndNeuralEngine,
+            textDecoderCompute: .cpuAndNeuralEngine,
+            prefillCompute: .cpuOnly
+        )
+
+        let t0 = CFAbsoluteTimeGetCurrent()
         let config = await WhisperKitConfig(
             model: variant,
             downloadBase: WhisperModelManager.modelsBaseURL,
             modelRepo: WhisperModelSpec.defaultRepo,
             modelFolder: localFolderURL.path,
+            tokenizerFolder: cachedTokenizerURL,
+            computeOptions: computeOptions,
             verbose: false,
             logLevel: .error,
-            prewarm: false,
+            prewarm: true,
             load: true,
-            download: true
+            download: shouldDownload
         )
+        let t1 = CFAbsoluteTimeGetCurrent()
         let pipe = try await WhisperKit(config)
-        return WhisperKitBox(pipe)
+        let t2 = CFAbsoluteTimeGetCurrent()
+
+        if let resolvedTokenizer = pipe.tokenizerFolder {
+            UserDefaults.standard.set(resolvedTokenizer.path, forKey: tokenizerFolderDefaultsKey)
+        }
+
+        let timings = ModelLoadTimings(
+            configInitSeconds: t1 - t0,
+            modelLoadSeconds: t2 - t1
+        )
+        return (WhisperKitBox(pipe), timings)
+    }
+
+    private nonisolated static func validCachedTokenizerURL() -> URL? {
+        guard let path = UserDefaults.standard.string(forKey: tokenizerFolderDefaultsKey) else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: path)
+        let tokenizerJSON = url.appendingPathComponent("tokenizer.json")
+        return FileManager.default.fileExists(atPath: tokenizerJSON.path) ? url : nil
     }
 
     func unloadModel() {
@@ -97,7 +140,7 @@ actor WhisperPipelineActor {
         loadedVariant = nil
     }
 
-    /// Starts live microphone streaming via `AudioStreamTranscriber`.
+    /// Starts live microphone streaming via `AudioStreamTranscriber` using WhisperAX-aligned defaults.
     func startLiveStream(
         languageCode: String,
         silenceThreshold: Float,
@@ -114,23 +157,18 @@ actor WhisperPipelineActor {
         }
 
         let explicitLanguage = languageCode == "auto" ? nil : languageCode
-        var decodingOptions = DecodingOptions(
+        let decodingOptions = DecodingOptions(
             verbose: false,
             task: .transcribe,
             language: explicitLanguage,
             temperature: 0.0,
-            temperatureFallbackCount: 0,
-            sampleLength: 128,
-            usePrefillPrompt: explicitLanguage != nil,
+            temperatureFallbackCount: 1,
+            usePrefillPrompt: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: false,
-            suppressBlank: true,
-            concurrentWorkerCount: 1
+            suppressBlank: true
         )
-        decodingOptions.noSpeechThreshold = 0.6
-        decodingOptions.logProbThreshold = -1.0
-        decodingOptions.compressionRatioThreshold = 2.4
 
         let transcriber = AudioStreamTranscriber(
             audioEncoder: pipe.audioEncoder,
@@ -142,6 +180,7 @@ actor WhisperPipelineActor {
             decodingOptions: decodingOptions,
             requiredSegmentsForConfirmation: 2,
             silenceThreshold: silenceThreshold,
+            compressionCheckWindow: 20,
             useVAD: true
         ) { _, newState in
             let confirmed = Self.mapSegments(newState.confirmedSegments)
@@ -159,23 +198,40 @@ actor WhisperPipelineActor {
         try await transcriber.startStreamTranscription()
     }
 
-    func stopLiveStream() async {
+    func stopLiveStream() async -> URL? {
+        let wavURL = dumpCapturedAudioToWAV()
         await streamTranscriber?.stopStreamTranscription()
         streamTranscriber = nil
+        return wavURL
     }
 
-    /// Reads the latest relative audio energy values (0.0...1.0) from `AudioProcessor` for UI metering.
-    func latestAudioEnergyLevels(count: Int = 24) -> [Float] {
-        guard let pipe = whisperKitBox?.instance else { return Array(repeating: 0, count: count) }
+    /// Reads the latest relative audio energy values (0.0...1.0) and sample/RMS telemetry from `AudioProcessor`.
+    func latestAudioMetrics(count: Int = 28) -> (levels: [Float], sampleCount: Int, rms: Float) {
+        guard let pipe = whisperKitBox?.instance else {
+            return (Array(repeating: 0, count: count), 0, 0)
+        }
         let energies = pipe.audioProcessor.relativeEnergy
+        let samples = Array(pipe.audioProcessor.audioSamples)
+        let tailSlice = Array(samples.suffix(1600)) // ~100ms at 16kHz
+        let rms = AudioDiagnostics.computeRMS(tailSlice)
+
+        let levels: [Float]
         if energies.isEmpty {
-            return Array(repeating: 0, count: count)
+            levels = Array(repeating: 0, count: count)
+        } else {
+            let suffix = Array(energies.suffix(count))
+            levels = suffix.count < count
+                ? Array(repeating: 0, count: count - suffix.count) + suffix
+                : suffix
         }
-        let suffix = Array(energies.suffix(count))
-        if suffix.count < count {
-            return Array(repeating: 0, count: count - suffix.count) + suffix
-        }
-        return suffix
+        return (levels, samples.count, rms)
+    }
+
+    func dumpCapturedAudioToWAV() -> URL? {
+        guard let pipe = whisperKitBox?.instance else { return nil }
+        let samples = Array(pipe.audioProcessor.audioSamples)
+        guard !samples.isEmpty else { return nil }
+        return try? AudioDiagnostics.write16kHzMonoWAV(samples: samples)
     }
 
     /// Transcribes a local audio/video file using bounded-memory incremental loading.
