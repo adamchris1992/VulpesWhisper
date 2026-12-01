@@ -41,13 +41,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Import Apple Signing Certificate & Provisioning Profile
-        if: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' && secrets.BUILD_PROVISION_PROFILE_BASE64 != '' }}
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
           BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
+          if [ -z "$BUILD_CERTIFICATE_BASE64" ] || [ -z "$BUILD_PROVISION_PROFILE_BASE64" ]; then
+            echo "Signing secrets not configured; skipping .ipa archive."
+            exit 0
+          fi
+
           CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
           PP_PATH="$RUNNER_TEMP/build_pp.mobileprovision"
           KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
@@ -74,7 +78,7 @@ jobs:
           echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
 
       - name: Archive & Export Signed .ipa
-        if: ${{ env.PP_UUID != '' && env.TEAM_ID != '' }}
+        if: env.PP_UUID != '' && env.TEAM_ID != ''
         run: |
           xcodebuild archive \
             -project "${PROJECT_NAME}.xcodeproj" \
@@ -115,7 +119,7 @@ jobs:
             -exportPath "build/export"
 
       - name: Upload Signed .ipa Artifact
-        if: ${{ env.PP_UUID != '' && hashFiles('build/export/*.ipa') != '' }}
+        if: env.PP_UUID != ''
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PROJECT_NAME }}-signed-ipa
