@@ -16,10 +16,10 @@ struct WhisperModelSpec: Identifiable, Hashable, Sendable {
 
     static let curated: [WhisperModelSpec] = [
         WhisperModelSpec(
-            id: "openai_whisper-small",
+            id: "openai_whisper-small_216MB",
             displayName: "Whisper Small",
             shortName: "small",
-            estimatedSizeLabel: "~217 MB",
+            estimatedSizeLabel: "~216 MB",
             deviceTag: "Fastest • Low Thermal",
             summary: "Ultra-fast inference with minimal battery and thermal impact for quick notes.",
             repo: defaultRepo
@@ -34,12 +34,12 @@ struct WhisperModelSpec: Identifiable, Hashable, Sendable {
             repo: defaultRepo
         ),
         WhisperModelSpec(
-            id: "openai_whisper-large-v3",
+            id: "openai_whisper-large-v3_947MB",
             displayName: "Whisper Large v3",
             shortName: "large-v3",
-            estimatedSizeLabel: "~1.5 GB",
+            estimatedSizeLabel: "~947 MB",
             deviceTag: "Max Accuracy • Batch Files",
-            summary: "Full-capacity model ideal for complex terminology and long-form file imports.",
+            summary: "Full-capacity compressed model ideal for complex terminology and long-form file imports.",
             repo: defaultRepo
         )
     ]
@@ -93,13 +93,15 @@ final class WhisperModelManager {
         var foundFolders: [String: URL] = [:]
         var foundSizes: [String: String] = [:]
 
-        // Restore saved paths first and verify they still exist on disk.
+        // Restore saved paths first and verify they contain valid compiled CoreML models.
         if let saved = UserDefaults.standard.dictionary(forKey: folderDefaultsKey) as? [String: String] {
             for (variant, path) in saved {
                 let url = URL(fileURLWithPath: path)
-                if FileManager.default.fileExists(atPath: url.path) {
+                if Self.isValidModelFolder(url) {
                     foundFolders[variant] = url
                     foundSizes[variant] = Self.formattedDirectorySize(at: url)
+                } else {
+                    try? FileManager.default.removeItem(at: url)
                 }
             }
         }
@@ -118,8 +120,12 @@ final class WhisperModelManager {
             for url in contents {
                 let variant = url.lastPathComponent
                 if foundFolders[variant] == nil {
-                    foundFolders[variant] = url
-                    foundSizes[variant] = Self.formattedDirectorySize(at: url)
+                    if Self.isValidModelFolder(url) {
+                        foundFolders[variant] = url
+                        foundSizes[variant] = Self.formattedDirectorySize(at: url)
+                    } else {
+                        try? FileManager.default.removeItem(at: url)
+                    }
                 }
             }
         }
@@ -140,6 +146,11 @@ final class WhisperModelManager {
         }
 
         do {
+            // Remove any stale or partial folder before downloading.
+            if let existing = modelFolderPaths[spec.id] {
+                try? FileManager.default.removeItem(at: existing)
+            }
+
             let folderURL = try await WhisperKit.download(
                 variant: spec.id,
                 downloadBase: Self.modelsBaseURL,
@@ -151,6 +162,15 @@ final class WhisperModelManager {
                     }
                 }
             )
+
+            guard Self.isValidModelFolder(folderURL) else {
+                try? FileManager.default.removeItem(at: folderURL)
+                throw NSError(
+                    domain: "VulpesWhisper",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Downloaded folder is incomplete (missing CoreML weights). Please check your connection and try again."]
+                )
+            }
 
             var saved = (UserDefaults.standard.dictionary(forKey: folderDefaultsKey) as? [String: String]) ?? [:]
             saved[spec.id] = folderURL.path
@@ -176,7 +196,18 @@ final class WhisperModelManager {
         refreshLocalModels()
     }
 
-    private static func formattedDirectorySize(at url: URL) -> String {
+    private static func isValidModelFolder(_ url: URL) -> Bool {
+        let fm = FileManager.default
+        let required = ["AudioEncoder.mlmodelc", "TextDecoder.mlmodelc", "MelSpectrogram.mlmodelc"]
+        for component in required {
+            if !fm.fileExists(atPath: url.appendingPathComponent(component).path) {
+                return false
+            }
+        }
+        return directoryByteCount(at: url) > 10_000_000
+    }
+
+    private static func directoryByteCount(at url: URL) -> Int64 {
         let enumerator = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
@@ -190,6 +221,11 @@ final class WhisperModelManager {
                 totalBytes += Int64(size)
             }
         }
+        return totalBytes
+    }
+
+    private static func formattedDirectorySize(at url: URL) -> String {
+        let totalBytes = directoryByteCount(at: url)
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file

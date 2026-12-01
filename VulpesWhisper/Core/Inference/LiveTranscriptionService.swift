@@ -86,7 +86,11 @@ final class LiveTranscriptionService {
             await prepareModelIfNeeded(variant: settings.selectedModelVariant, modelManager: modelManager)
         }
         guard readiness == .ready else {
-            errorMessage = "Please download or select an on-device Whisper model first."
+            if case .failed(let reason) = readiness {
+                errorMessage = reason
+            } else {
+                errorMessage = "Please download or select an on-device Whisper model first."
+            }
             return
         }
 

@@ -86,7 +86,7 @@ actor WhisperPipelineActor {
             logLevel: .error,
             prewarm: true,
             load: true,
-            download: false
+            download: true
         )
         let pipe = try await WhisperKit(config)
         return WhisperKitBox(pipe)
