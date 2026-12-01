@@ -13,8 +13,19 @@ final class FileTranscriptionService {
     private(set) var statusMessage: String = ""
     private(set) var errorMessage: String?
 
+    private struct FileTranscriptionDraft: Sendable {
+        let title: String
+        let text: String
+        let segments: [TranscriptSegment]
+        let duration: TimeInterval
+        let sourceType: TranscriptSourceType
+        let modelUsed: String
+        let language: String
+        let retainedAudioFilename: String?
+    }
+
     private let pipeline: WhisperPipelineActor
-    private var activeTask: Task<TranscriptRecord?, Never>?
+    private var activeTask: Task<FileTranscriptionDraft?, Never>?
 
     init(pipeline: WhisperPipelineActor) {
         self.pipeline = pipeline
@@ -47,7 +58,7 @@ final class FileTranscriptionService {
             UIApplication.shared.isIdleTimerDisabled = true
         }
 
-        let task = Task<TranscriptRecord?, Never> { @MainActor [weak self] in
+        let task = Task<FileTranscriptionDraft?, Never> { @MainActor [weak self] in
             guard let self else { return nil }
             defer {
                 self.isTranscribing = false
@@ -120,7 +131,7 @@ final class FileTranscriptionService {
                     : nil
 
                 let baseTitle = url.deletingPathExtension().lastPathComponent
-                return TranscriptRecord(
+                return FileTranscriptionDraft(
                     title: baseTitle.isEmpty ? "Imported Transcript" : baseTitle,
                     text: processedText,
                     segments: processedSegments,
@@ -140,9 +151,19 @@ final class FileTranscriptionService {
         }
 
         activeTask = task
-        let record = await task.value
+        let draft = await task.value
         activeTask = nil
-        return record
+        guard let draft else { return nil }
+        return TranscriptRecord(
+            title: draft.title,
+            text: draft.text,
+            segments: draft.segments,
+            duration: draft.duration,
+            sourceType: draft.sourceType,
+            modelUsed: draft.modelUsed,
+            language: draft.language,
+            retainedAudioFilename: draft.retainedAudioFilename
+        )
     }
 
     private static func measureAssetDuration(url: URL) async -> TimeInterval {
