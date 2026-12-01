@@ -93,8 +93,7 @@ actor WhisperPipelineActor {
         let computeOptions = ModelComputeOptions(
             melCompute: .cpuAndGPU,
             audioEncoderCompute: .cpuAndNeuralEngine,
-            textDecoderCompute: .cpuAndNeuralEngine,
-            prefillCompute: .cpuOnly
+            textDecoderCompute: .cpuAndNeuralEngine
         )
 
         let t0 = CFAbsoluteTimeGetCurrent()
