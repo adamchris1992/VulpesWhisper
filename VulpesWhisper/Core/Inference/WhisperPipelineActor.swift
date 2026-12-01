@@ -118,15 +118,16 @@ actor WhisperPipelineActor {
             task: .transcribe,
             language: languageCode == "auto" ? nil : languageCode,
             temperature: 0.0,
-            temperatureFallbackCount: 3,
+            temperatureFallbackCount: 1,
             sampleLength: 224,
             usePrefillPrompt: true,
             skipSpecialTokens: true,
             withoutTimestamps: false,
-            wordTimestamps: true,
+            wordTimestamps: false,
             suppressBlank: true
         )
-        decodingOptions.noSpeechThreshold = 0.6
+        decodingOptions.noSpeechThreshold = 0.65
+        decodingOptions.compressionRatioThreshold = 2.4
 
         let transcriber = AudioStreamTranscriber(
             audioEncoder: pipe.audioEncoder,
@@ -136,7 +137,7 @@ actor WhisperPipelineActor {
             tokenizer: tokenizer,
             audioProcessor: pipe.audioProcessor,
             decodingOptions: decodingOptions,
-            requiredSegmentsForConfirmation: 2,
+            requiredSegmentsForConfirmation: 1,
             silenceThreshold: silenceThreshold,
             useVAD: true
         ) { _, newState in

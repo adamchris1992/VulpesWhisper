@@ -133,7 +133,7 @@ final class LiveTranscriptionService {
         startMeteringLoop(silenceThreshold: settings.vadEnergyThreshold)
 
         let languageCode = settings.selectedLanguage
-        let silenceThreshold = max(0.05, min(0.8, settings.vadEnergyThreshold * 10))
+        let silenceThreshold: Float = 0.08
         let pipelineRef = pipeline
 
         streamTask = Task { @MainActor [weak self] in
@@ -243,7 +243,7 @@ final class LiveTranscriptionService {
                 self.audioLevels = rawLevels.map { level in
                     level < silenceThreshold ? 0.06 : min(1.0, max(0.08, level * 1.4))
                 }
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(120))
             }
         }
     }

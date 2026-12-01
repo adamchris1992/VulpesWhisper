@@ -36,7 +36,7 @@ final class AudioSessionManager {
         let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth]
         #endif
 
-        try session.setCategory(.playAndRecord, mode: .measurement, options: options)
+        try session.setCategory(.playAndRecord, mode: .default, options: options)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
     }
 
