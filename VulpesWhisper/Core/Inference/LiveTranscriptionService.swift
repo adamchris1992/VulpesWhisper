@@ -117,23 +117,22 @@ final class LiveTranscriptionService {
         let silenceThreshold = max(0.05, min(0.8, settings.vadEnergyThreshold * 10))
         let pipelineRef = pipeline
 
-        streamTask = Task { [weak self] in
+        streamTask = Task { @MainActor [weak self] in
+            guard let service = self else { return }
             do {
                 try await pipelineRef.startLiveStream(
                     languageCode: languageCode,
                     silenceThreshold: silenceThreshold
-                ) { snapshot in
-                    Task { @MainActor [weak self] in
-                        self?.applyStreamSnapshot(snapshot)
+                ) { [weak service] snapshot in
+                    Task { @MainActor in
+                        service?.applyStreamSnapshot(snapshot)
                     }
                 }
             } catch is CancellationError {
                 // Normal stop
             } catch {
-                await MainActor.run { [weak self] in
-                    self?.errorMessage = error.localizedDescription
-                    self?.isRecording = false
-                }
+                service.errorMessage = error.localizedDescription
+                service.isRecording = false
             }
         }
     }
