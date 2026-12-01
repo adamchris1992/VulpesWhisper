@@ -39,11 +39,6 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
-    entitlements:
-      path: VulpesWhisper/VulpesWhisper.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.kit.VulpesWhisper
     info:
       path: VulpesWhisper/Info.plist
       properties:
@@ -76,11 +71,6 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
-    entitlements:
-      path: Extensions/ShareExtension/VulpesShare.entitlements
-      properties:
-        com.apple.security.application-groups:
-          - group.com.kit.VulpesWhisper
     info:
       path: Extensions/ShareExtension/Info.plist
       properties:
